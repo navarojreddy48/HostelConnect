@@ -5,7 +5,7 @@
  * Run these tests in browser console to verify security implementation.
  */
 
-import { isAuthenticated, getUserRole, hasAnyRole, getDashboardPath, getCurrentUser } from './auth';
+import { storeAuthToken, isAuthenticated, getUserRole, hasAnyRole, getDashboardPath, getCurrentUser } from './auth';
 
 /**
  * Test Suite: Authentication & Route Protection
@@ -52,6 +52,7 @@ export const runAuthTests = () => {
   test('Authenticated user detection', () => {
     localStorage.setItem('hostelUser', JSON.stringify({ userId: 1, name: 'Test User', role: 'student' }));
     localStorage.setItem('isAuthenticated', 'true');
+    storeAuthToken({ token: 'test-token', expiresAt: Date.now() / 1000 + 60 });
     return isAuthenticated();
   });
 

@@ -159,30 +159,6 @@ const WardenLeave = () => {
     }
     setProcessingId(id);
 
-    // Get user from localStorage (using correct key 'hostelUser')
-    const userStr = localStorage.getItem('hostelUser');
-    if (!userStr) {
-      showFeedbackModal('User not authenticated. Please log in again.', false);
-      setProcessingId(null);
-      return;
-    }
-
-    let user;
-    try {
-      user = JSON.parse(userStr);
-    } catch (e) {
-      showFeedbackModal('Error parsing user data. Please log in again.', false);
-      setProcessingId(null);
-      return;
-    }
-
-    if (!user || (!user.userId && !user.id)) {
-      showFeedbackModal('User ID not found. Please log in again.', false);
-      setProcessingId(null);
-      return;
-    }
-
-    const userId = user.userId || user.id;
     const endpoint = draft.mode === 'approve' 
     ? `${API_BASE_URL}/api/warden/leave/${id}/approve`
     : `${API_BASE_URL}/api/warden/leave/${id}/reject`;
@@ -192,7 +168,6 @@ const WardenLeave = () => {
         method: 'POST',
         headers: getAuthHeaders(true),
         body: JSON.stringify({ 
-          approved_by: userId,
           remark: draft.mode === 'approve' ? draft.text.trim() : undefined,
           rejection_reason: draft.mode === 'reject' ? draft.text.trim() : undefined
         })

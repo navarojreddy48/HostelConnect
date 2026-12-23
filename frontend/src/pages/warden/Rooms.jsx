@@ -1,22 +1,9 @@
 import { useState, useEffect } from 'react';
 import OccupancyAnalytics from '../../components/OccupancyAnalytics';
-import { getCurrentUser } from '../../utils/auth';
+import { getAuthHeaders } from '../../utils/auth';
 import '../../styles/warden-rooms.css';
 
 const Rooms = () => {
-  const currentUser = getCurrentUser();
-
-  const authHeaders = () => ({
-    'Content-Type': 'application/json',
-    'X-User-Id': String(currentUser?.userId || ''),
-    'X-User-Role': String(currentUser?.role || 'warden')
-  });
-
-  const authOnlyHeaders = () => ({
-    'X-User-Id': String(currentUser?.userId || ''),
-    'X-User-Role': String(currentUser?.role || 'warden')
-  });
-
   // State for rooms from database
   const [allRooms, setAllRooms] = useState([]);
   const [hostelBlocks, setHostelBlocks] = useState([]);
@@ -29,7 +16,7 @@ const Rooms = () => {
       try {
         // Fetch hostel blocks
         const blocksRes = await fetch('http://localhost:5000/api/warden/hostel-blocks', {
-          headers: authOnlyHeaders()
+          headers: getAuthHeaders()
         });
         const blocksData = await blocksRes.json();
         
@@ -305,7 +292,7 @@ const Rooms = () => {
     try {
       const response = await fetch(`http://localhost:5000/api/warden/rooms/${selectedRoom.id}`, {
         method: 'PUT',
-        headers: authHeaders(),
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           room_number: selectedRoom.roomNumber,
           capacity: capacityNum
@@ -340,7 +327,7 @@ const Rooms = () => {
     try {
       const response = await fetch(`http://localhost:5000/api/warden/rooms/${selectedRoom.id}`, {
         method: 'DELETE',
-        headers: authOnlyHeaders()
+        headers: getAuthHeaders()
       });
       const data = await response.json();
       if (data.success) {
@@ -368,7 +355,7 @@ const Rooms = () => {
       setStudentsLoading(true);
       try {
         const response = await fetch(`http://localhost:5000/api/warden/rooms/${selectedRoom.id}/students`, {
-          headers: authOnlyHeaders()
+          headers: getAuthHeaders()
         });
         const data = await response.json();
 
@@ -402,7 +389,7 @@ const Rooms = () => {
       setRequestsLoading(true);
       try {
         const response = await fetch(`http://localhost:5000/api/warden/rooms/${selectedRoom.id}/change-requests`, {
-          headers: authOnlyHeaders()
+          headers: getAuthHeaders()
         });
         const data = await response.json();
 

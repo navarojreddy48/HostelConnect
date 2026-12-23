@@ -4,6 +4,7 @@ import mysql.connector
 from flask import Flask, request, jsonify, g
 from flask_cors import CORS
 import mysql.connector
+from itsdangerous import BadSignature, URLSafeSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 from datetime import datetime, date, time, timedelta
 from functools import wraps
@@ -113,11 +114,58 @@ LOGIN_TRACKING_WINDOW_MINUTES = int(os.getenv('LOGIN_TRACKING_WINDOW_MINUTES', '
 LOGIN_ATTEMPT_STATE = {}
 LOGIN_ATTEMPT_LOCK = threading.Lock()
 
+# Login tokens are signed with this key. There is no default on purpose: a known
+# key would let anyone forge a login for any user.
+AUTH_SECRET_KEY = os.getenv('AUTH_SECRET_KEY', '').strip()
+AUTH_SECRET_KEY_MIN_LENGTH = 32
+if len(AUTH_SECRET_KEY) < AUTH_SECRET_KEY_MIN_LENGTH:
+    raise RuntimeError(
+        f'AUTH_SECRET_KEY must be set to a random value of at least {AUTH_SECRET_KEY_MIN_LENGTH} characters. '
+        'Generate one with: python -c "import secrets; print(secrets.token_urlsafe(48))" '
+        '(see "Login security" in README.md).'
+    )
+AUTH_TOKEN_TTL_MINUTES = int(os.getenv('AUTH_TOKEN_TTL_MINUTES', '480'))
+AUTH_TOKEN_SERIALIZER = URLSafeSerializer(
+    AUTH_SECRET_KEY,
+    salt='hostelconnect-login',
+    signer_kwargs={'key_derivation': 'hmac', 'digest_method': hashlib.sha256}
+)
+
 ROLE_ROUTE_PREFIXES = {
     '/api/admin/': 'admin',
     '/api/warden/': 'warden',
     '/api/security/': 'security',
-    '/api/technician/': 'technician'
+    '/api/technician/': 'technician',
+    '/api/student/': 'student'
+}
+
+# The only (method, view function) pairs reachable without a login. Every other
+# route, including any added later, needs a valid token.
+PUBLIC_ROUTES = {
+    ('GET', 'health'),
+    ('GET', 'test_connection'),
+    ('POST', 'login'),
+    ('POST', 'logout'),  # must also work once the token has expired
+    # Used by the registration and registration-status pages, before an account exists.
+    ('GET', 'get_colleges'),
+    ('GET', 'get_branches'),
+    ('GET', 'get_blocks'),
+    ('POST', 'upload_payment_proof'),
+    ('POST', 'submit_student_registration'),
+    ('GET', 'get_student_registration_status')
+}
+
+# Routes where <user_id> is the account being managed. On every other route
+# <user_id> must be the logged-in user.
+MANAGED_USER_ROUTES = {
+    'delete_user',
+    'update_user_status',
+    'change_user_password',
+    'update_user_details',
+    'update_warden_student_details',
+    'delete_warden_student',
+    'update_warden_student_status',
+    'change_warden_student_password'
 }
 
 def allowed_file(filename):
@@ -355,88 +403,112 @@ def serialize_row(row):
     return row
 
 
-def _extract_request_user_id():
-    """Resolve acting user_id from headers, route params, query params, or JSON body."""
-    header_user_id = request.headers.get('X-User-Id')
-    if header_user_id:
-        try:
-            return int(header_user_id)
-        except (TypeError, ValueError):
-            return None
+def _password_fingerprint(password_hash):
+    """Bind a token to the current password, so changing the password ends old logins."""
+    return hmac.new(
+        AUTH_SECRET_KEY.encode('utf-8'),
+        str(password_hash).encode('utf-8'),
+        hashlib.sha256
+    ).hexdigest()[:32]
 
-    view_user_id = request.view_args.get('user_id') if request.view_args else None
-    if view_user_id is not None:
-        try:
-            return int(view_user_id)
-        except (TypeError, ValueError):
-            return None
 
-    arg_user_id = request.args.get('user_id') or request.args.get('userId')
-    if arg_user_id:
-        try:
-            return int(arg_user_id)
-        except (TypeError, ValueError):
-            return None
+def issue_auth_token(user_id, password_hash):
+    """Return a signed login token and its expiry time (Unix seconds)."""
+    expires_at = int(time_module.time()) + AUTH_TOKEN_TTL_MINUTES * 60
+    token = AUTH_TOKEN_SERIALIZER.dumps({
+        'uid': int(user_id),
+        'jti': secrets.token_hex(16),
+        'exp': expires_at,
+        'pwd': _password_fingerprint(password_hash)
+    })
+    return token, expires_at
 
-    payload = request.get_json(silent=True) or {}
-    body_user_id = payload.get('user_id') or payload.get('userId')
-    if body_user_id is not None:
-        try:
-            return int(body_user_id)
-        except (TypeError, ValueError):
-            return None
 
-    return None
+def read_auth_token():
+    """Return the payload of a correctly signed, unexpired bearer token, else None."""
+    scheme, _, token = request.headers.get('Authorization', '').partition(' ')
+    if scheme.lower() != 'bearer' or not token.strip():
+        return None
+    try:
+        payload = AUTH_TOKEN_SERIALIZER.loads(token.strip())
+    except BadSignature:
+        return None
+    if payload['exp'] <= time_module.time():
+        return None
+    return payload
+
+
+def ensure_revoked_tokens_table(cursor):
+    """Ensure the table of logged-out tokens exists."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS revoked_tokens (
+          jti CHAR(32) PRIMARY KEY,
+          expires_at BIGINT NOT NULL,
+          INDEX idx_revoked_expires_at (expires_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    """)
 
 
 def _load_request_actor():
-    """Load and cache the acting user for authorization checks."""
+    """Load the user named by the verified token, or None if the login is not valid.
+
+    Role, active status, password and logout are checked in the database on every
+    request. Database errors propagate so the caller can refuse the request.
+    """
     if hasattr(g, 'request_actor'):
         return g.request_actor
 
-    user_id = _extract_request_user_id()
-    if not user_id:
+    payload = read_auth_token()
+    if payload is None:
         g.request_actor = None
         return None
 
     connection = get_db_connection()
     if not connection:
+        raise RuntimeError('Database connection failed')
+    try:
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT id, role, password,
+                   EXISTS(SELECT 1 FROM revoked_tokens WHERE jti = %s) AS revoked
+            FROM users
+            WHERE id = %s AND status = 'active'
+            """,
+            (payload['jti'], payload['uid'])
+        )
+        user = cursor.fetchone()
+        cursor.close()
+    finally:
+        connection.close()
+
+    if (
+        not user
+        or user['revoked']
+        or not hmac.compare_digest(payload['pwd'], _password_fingerprint(user['password']))
+    ):
         g.request_actor = None
-        return None
+    else:
+        g.request_actor = {'id': user['id'], 'role': str(user['role']).strip().lower()}
+    return g.request_actor
 
-    cursor = connection.cursor(dictionary=True)
-    cursor.execute(
-        "SELECT id, role, status FROM users WHERE id = %s AND status = 'active'",
-        (user_id,)
-    )
-    actor = cursor.fetchone()
-    cursor.close()
-    connection.close()
 
-    declared_role = (request.headers.get('X-User-Role') or '').strip().lower()
-    if actor and declared_role and actor.get('role') != declared_role:
-        g.request_actor = {'invalid': True}
-        return g.request_actor
+def current_user_id():
+    """Id of the logged-in user. Only valid on routes that require a login."""
+    return g.request_actor['id']
 
-    g.request_actor = actor
-    return actor
+
+def _access_denied():
+    return api_error('ACCESS_DENIED', 'Access denied', 403)
 
 
 def require_role(*allowed_roles):
-    """Route-level RBAC guard based on current acting user."""
-    normalized_roles = {str(role).strip().lower() for role in allowed_roles}
-
+    """Limit a login-protected route to some roles."""
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
-            actor = _load_request_actor()
-            if actor is None:
-                return jsonify({'success': False, 'message': 'Authentication required'}), 401
-            if actor.get('invalid'):
-                return jsonify({'success': False, 'message': 'Role identity mismatch'}), 403
-            actor_role = (actor.get('role') or '').strip().lower()
-            if actor_role not in normalized_roles:
-                return jsonify({'success': False, 'message': 'Access denied'}), 403
+            if g.request_actor['role'] not in allowed_roles:
+                return _access_denied()
             return func(*args, **kwargs)
 
         return wrapper
@@ -445,23 +517,58 @@ def require_role(*allowed_roles):
 
 
 @app.before_request
-def enforce_prefix_role_access():
-    """Apply role checks for privileged route prefixes."""
-    if request.method == 'OPTIONS':
+def enforce_authentication():
+    """Require a valid login everywhere except PUBLIC_ROUTES, then apply role and owner checks."""
+    if request.method == 'OPTIONS' or request.endpoint is None:
         return None
 
-    path = request.path or ''
+    method = 'GET' if request.method == 'HEAD' else request.method
+    if (method, request.endpoint) in PUBLIC_ROUTES:
+        return None
+
+    try:
+        actor = _load_request_actor()
+    except Exception as auth_error:
+        log_event(logging.ERROR, 'auth_check_error', error=str(auth_error))
+        return api_error('AUTH_UNAVAILABLE', 'Unable to verify login. Please try again.', 503)
+
+    if actor is None:
+        return api_error('AUTH_REQUIRED', 'Please log in to continue', 401)
+
     for prefix, required_role in ROLE_ROUTE_PREFIXES.items():
-        if path.startswith(prefix):
-            actor = _load_request_actor()
-            if actor is None:
-                return jsonify({'success': False, 'message': 'Authentication required'}), 401
-            if actor.get('invalid'):
-                return jsonify({'success': False, 'message': 'Role identity mismatch'}), 403
-            if (actor.get('role') or '').strip().lower() != required_role:
-                return jsonify({'success': False, 'message': 'Access denied'}), 403
-            break
+        if request.path.startswith(prefix) and actor['role'] != required_role:
+            return _access_denied()
+
+    target_user_id = (request.view_args or {}).get('user_id')
+    if (
+        target_user_id is not None
+        and request.endpoint not in MANAGED_USER_ROUTES
+        and target_user_id != actor['id']
+    ):
+        return _access_denied()
+
     return None
+
+
+def warden_student_only(func):
+    """Stop wardens using their student-management routes on staff or admin accounts."""
+    @wraps(func)
+    def wrapper(user_id):
+        connection = get_db_connection()
+        if not connection:
+            return api_error('DB_CONNECTION_FAILED', 'Database connection failed', 500)
+        try:
+            cursor = connection.cursor(dictionary=True)
+            cursor.execute("SELECT role FROM users WHERE id = %s", (user_id,))
+            target = cursor.fetchone()
+            cursor.close()
+        finally:
+            connection.close()
+        if not target or target['role'] != 'student':
+            return api_error('STUDENT_NOT_FOUND', 'Student not found', 404)
+        return func(user_id)
+
+    return wrapper
 
 def generate_staff_id(role, connection):
     """Generate unique staff ID for new staff members."""
@@ -2990,6 +3097,7 @@ def login():
               AND u.status = 'active'
             LIMIT 1
         """
+        ensure_revoked_tokens_table(cursor)
         cursor.execute(query, (identifier, identifier, identifier, identifier))
         user = cursor.fetchone()
 
@@ -3041,10 +3149,13 @@ def login():
         )
 
         # Login successful - return user info (excluding password)
+        token, expires_at = issue_auth_token(user['id'], user['password'])
         response_data = {
             'userId': user['id'],
             'name': user['name'],
-            'role': user['role']
+            'role': user['role'],
+            'token': token,
+            'expiresAt': expires_at
         }
         
         # Include staff_id for staff members
@@ -3064,20 +3175,21 @@ def login():
 @app.route('/api/user/change-password', methods=['POST'])
 def change_password():
     """
-    Change user password
-    Expected input: { "user_id": 1, "current_password": "old123", "new_password": "new123" }
+    Change the logged-in user's password
+    Expected input: { "current_password": "old123", "new_password": "new123" }
+    Ends all existing logins and returns a new token for this one.
     """
     try:
         data = request.get_json()
-        user_id = data.get('user_id')
+        user_id = current_user_id()
         current_password = data.get('current_password', '')
         new_password = data.get('new_password', '')
 
         # Validate input
-        if not user_id or not current_password or not new_password:
+        if not current_password or not new_password:
             return jsonify({
                 'success': False,
-                'message': 'User ID, current password, and new password are required'
+                'message': 'Current password and new password are required'
             }), 400
 
         if len(new_password) < 6:
@@ -3115,7 +3227,7 @@ def change_password():
             return jsonify({
                 'success': False,
                 'message': 'Current password is incorrect'
-            }), 401
+            }), 400
 
         # Hash new password and update
         new_password_hash = generate_password_hash(new_password)
@@ -3125,9 +3237,11 @@ def change_password():
         cursor.close()
         connection.close()
 
+        token, expires_at = issue_auth_token(user_id, new_password_hash)
         return jsonify({
             'success': True,
-            'message': 'Password updated successfully'
+            'message': 'Password updated successfully',
+            'data': {'token': token, 'expiresAt': expires_at}
         }), 200
 
     except Exception as e:
@@ -3137,10 +3251,31 @@ def change_password():
             'message': 'An error occurred while changing password'
         }), 500
 
-# Logout endpoint (optional - mainly for clearing server-side sessions if needed)
 @app.route('/api/logout', methods=['POST'])
 def logout():
-    """Logout endpoint (client will clear localStorage)"""
+    """Revoke the presented token. Succeeds if it is already missing, invalid or expired."""
+    payload = read_auth_token()
+    if payload is not None:
+        connection = None
+        try:
+            connection = get_db_connection()
+            if not connection:
+                raise RuntimeError('Database connection failed')
+            cursor = connection.cursor()
+            cursor.execute("DELETE FROM revoked_tokens WHERE expires_at < %s", (int(time_module.time()),))
+            cursor.execute(
+                "INSERT IGNORE INTO revoked_tokens (jti, expires_at) VALUES (%s, %s)",
+                (payload['jti'], payload['exp'])
+            )
+            connection.commit()
+            cursor.close()
+        except Exception as logout_error:
+            log_event(logging.ERROR, 'logout_error', error=str(logout_error))
+            return api_error('LOGOUT_FAILED', 'Could not end the login on the server', 503)
+        finally:
+            if connection:
+                connection.close()
+
     return jsonify({
         'success': True,
         'message': 'Logged out successfully'
@@ -3255,12 +3390,12 @@ def submit_room_change_request():
     """Submit a room change request for a student"""
     try:
         data = request.get_json()
-        user_id = data.get('userId')
+        user_id = current_user_id()
         preferred_room = (data.get('preferredRoom') or '').strip()
         preferred_block = (data.get('preferredBlock') or '').strip()
         full_reason = (data.get('detailedReason') or '').strip()
 
-        if not user_id or not preferred_block or not full_reason:
+        if not preferred_block or not full_reason:
             return jsonify({'success': False, 'message': 'Missing required fields'}), 400
 
         connection = get_db_connection()
@@ -3538,7 +3673,7 @@ def create_outpass():
     """Create a new outpass request"""
     try:
         data = request.get_json()
-        student_id = data.get('student_id')  # This is user_id
+        student_id = current_user_id()  # users.id, not students.id
         reason = data.get('reason')
         destination = data.get('destination')
         departure_date = data.get('departure_date')
@@ -3662,8 +3797,8 @@ def send_outpass_otp(outpass_id):
             FROM outpasses o
             JOIN students s ON o.student_id = s.id
             JOIN users u ON s.user_id = u.id
-            WHERE o.id = %s AND o.status = 'pending_otp'
-        """, (outpass_id,))
+            WHERE o.id = %s AND o.status = 'pending_otp' AND s.user_id = %s
+        """, (outpass_id, current_user_id()))
         
         outpass = cursor.fetchone()
         if not outpass:
@@ -3900,9 +4035,10 @@ def verify_outpass_otp(outpass_id):
         
         # Get outpass with OTP details
         cursor.execute("""
-            SELECT * FROM outpasses 
-            WHERE id = %s AND status = 'pending_otp'
-        """, (outpass_id,))
+            SELECT o.* FROM outpasses o
+            JOIN students s ON o.student_id = s.id
+            WHERE o.id = %s AND o.status = 'pending_otp' AND s.user_id = %s
+        """, (outpass_id, current_user_id()))
         
         outpass = cursor.fetchone()
         if not outpass:
@@ -4019,7 +4155,7 @@ def create_complaint():
     """Create a new complaint with auto-assignment to technician"""
     try:
         data = request.get_json()
-        student_id = data.get('student_id')  # This is user_id
+        student_id = current_user_id()  # users.id, not students.id
         issue_type = data.get('issue_type') or data.get('category')
         description = data.get('description')
         location = data.get('location')
@@ -4153,7 +4289,7 @@ def create_leave():
     """Create a new leave request"""
     try:
         data = request.get_json()
-        student_id = data.get('student_id')  # This is user_id
+        student_id = current_user_id()  # users.id, not students.id
         leave_type = data.get('leave_type')
         from_date = data.get('from_date')
         to_date = data.get('to_date')
@@ -4223,6 +4359,9 @@ def create_leave():
 @app.route('/api/system/holiday-mode', methods=['GET', 'POST'])
 def manage_holiday_mode():
     """Get or set college holiday mode status"""
+    if request.method == 'POST' and g.request_actor['role'] not in ('warden', 'admin'):
+        return _access_denied()
+
     try:
         connection = get_db_connection()
         if not connection:
@@ -4262,7 +4401,7 @@ def manage_holiday_mode():
             # Set holiday mode status
             data = request.get_json()
             holiday_mode = data.get('holidayMode', False)
-            updated_by = data.get('updated_by')  # Warden user_id
+            updated_by = current_user_id()
             
             cursor.execute("""
                 INSERT INTO system_settings (setting_key, setting_value, updated_by)
@@ -4448,24 +4587,28 @@ def delete_warden_room(room_id):
 
 
 @app.route('/api/warden/user/<int:user_id>', methods=['PUT'])
+@warden_student_only
 def update_warden_student_details(user_id):
     """Allow wardens to update student details via warden-scoped route."""
     return update_user_details(user_id)
 
 
 @app.route('/api/warden/user/<int:user_id>', methods=['DELETE'])
+@warden_student_only
 def delete_warden_student(user_id):
     """Allow wardens to delete student records via warden-scoped route."""
     return delete_user(user_id)
 
 
 @app.route('/api/warden/user/<int:user_id>/status', methods=['PUT'])
+@warden_student_only
 def update_warden_student_status(user_id):
     """Allow wardens to activate/deactivate student accounts via warden-scoped route."""
     return update_user_status(user_id)
 
 
 @app.route('/api/warden/user/<int:user_id>/password', methods=['PUT'])
+@warden_student_only
 def change_warden_student_password(user_id):
     """Allow wardens to change student passwords via warden-scoped route."""
     return change_user_password(user_id)
@@ -4563,7 +4706,7 @@ def approve_outpass(outpass_id):
     """Approve an outpass"""
     try:
         data = request.get_json(silent=True) or {}
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         
         connection = get_db_connection()
         if not connection:
@@ -4620,7 +4763,7 @@ def reject_outpass(outpass_id):
     """Reject an outpass"""
     try:
         data = request.get_json(silent=True) or {}
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         rejection_reason = data.get('rejection_reason')
         
         connection = get_db_connection()
@@ -4710,7 +4853,7 @@ def approve_leave(leave_id):
     """Approve a leave request"""
     try:
         data = request.get_json()
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         remark = data.get('remark', '')
         
         connection = get_db_connection()
@@ -4779,7 +4922,7 @@ def reject_leave(leave_id):
     """Reject a leave request"""
     try:
         data = request.get_json()
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         rejection_reason = data.get('rejection_reason', '')
         
         connection = get_db_connection()
@@ -5267,6 +5410,7 @@ def get_colleges():
 
 
 @app.route('/api/settings/colleges', methods=['POST'])
+@require_role('admin', 'warden')
 def create_college():
     """Create a college"""
     try:
@@ -5295,6 +5439,7 @@ def create_college():
 
 
 @app.route('/api/settings/colleges/<int:college_id>', methods=['PUT'])
+@require_role('admin', 'warden')
 def update_college(college_id):
     """Update a college"""
     try:
@@ -5335,6 +5480,7 @@ def update_college(college_id):
 
 
 @app.route('/api/settings/colleges/<int:college_id>', methods=['DELETE'])
+@require_role('admin', 'warden')
 def delete_college(college_id):
     """Delete a college"""
     try:
@@ -5382,6 +5528,7 @@ def get_branches():
 
 
 @app.route('/api/settings/branches', methods=['POST'])
+@require_role('admin', 'warden')
 def create_branch():
     """Create a branch"""
     try:
@@ -5410,6 +5557,7 @@ def create_branch():
 
 
 @app.route('/api/settings/branches/<int:branch_id>', methods=['PUT'])
+@require_role('admin', 'warden')
 def update_branch(branch_id):
     """Update a branch"""
     try:
@@ -5450,6 +5598,7 @@ def update_branch(branch_id):
 
 
 @app.route('/api/settings/branches/<int:branch_id>', methods=['DELETE'])
+@require_role('admin', 'warden')
 def delete_branch(branch_id):
     """Delete a branch"""
     try:
@@ -6353,7 +6502,7 @@ def approve_room_change(request_id):
     """Approve a room change request"""
     try:
         data = request.get_json()
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         
         connection = get_db_connection()
         if not connection:
@@ -6454,7 +6603,7 @@ def reject_room_change(request_id):
     """Reject a room change request"""
     try:
         data = request.get_json()
-        approved_by = data.get('approved_by')
+        approved_by = current_user_id()
         rejection_reason = data.get('rejection_reason')
         
         connection = get_db_connection()
@@ -7163,6 +7312,7 @@ def get_rooms_by_block(block_id):
 
 
 @app.route('/api/rooms/all', methods=['GET'])
+@require_role('admin', 'warden')
 def get_all_rooms_with_blocks():
     """Get all rooms with their block information"""
     try:
@@ -8288,6 +8438,7 @@ def upload_payment_proof():
 
 
 @app.route('/api/files/payment-proof/<filename>', methods=['GET'])
+@require_role('admin', 'warden')
 def download_payment_proof(filename):
     """Download payment proof document"""
     try:
@@ -9224,11 +9375,10 @@ def get_pending_complaints():
 
 @app.route('/api/technician/complaint/<int:complaint_id>/assign', methods=['POST'])
 def assign_complaint(complaint_id):
-    """Assign complaint to technician"""
+    """Let the logged-in technician take an unassigned complaint"""
     try:
-        data = request.get_json()
-        technician_id = data.get('technician_id')
-        
+        technician_id = current_user_id()
+
         connection = get_db_connection()
         if not connection:
             return jsonify({'success': False, 'message': 'Database connection failed'}), 500
@@ -9238,13 +9388,17 @@ def assign_complaint(complaint_id):
         query = """
             UPDATE complaints 
             SET status = 'assigned', assigned_technician_id = %s, assigned_at = NOW()
-            WHERE id = %s
+            WHERE id = %s AND (assigned_technician_id IS NULL OR assigned_technician_id = %s)
         """
-        cursor.execute(query, (technician_id, complaint_id))
+        cursor.execute(query, (technician_id, complaint_id, technician_id))
+        updated = cursor.rowcount
         connection.commit()
         
         cursor.close()
         connection.close()
+
+        if not updated:
+            return jsonify({'success': False, 'message': 'Complaint not found'}), 404
         
         return jsonify({'success': True, 'message': 'Complaint assigned'}), 200
         
@@ -9268,13 +9422,17 @@ def resolve_complaint(complaint_id):
         query = """
             UPDATE complaints 
             SET status = 'resolved', resolved_at = NOW(), resolution_notes = %s, last_technician_update_at = NOW()
-            WHERE id = %s
+            WHERE id = %s AND assigned_technician_id = %s
         """
-        cursor.execute(query, (resolution_notes, complaint_id))
+        cursor.execute(query, (resolution_notes, complaint_id, current_user_id()))
+        updated = cursor.rowcount
         connection.commit()
         
         cursor.close()
         connection.close()
+
+        if not updated:
+            return jsonify({'success': False, 'message': 'Complaint not found'}), 404
         
         return jsonify({'success': True, 'message': 'Complaint resolved'}), 200
         
@@ -9357,8 +9515,11 @@ def update_complaint_status(complaint_id):
 
         cursor = connection.cursor(dictionary=True)
         
-        # Check if complaint exists
-        cursor.execute("SELECT id, status FROM complaints WHERE id = %s", (complaint_id,))
+        # Check the complaint exists and is assigned to this technician
+        cursor.execute(
+            "SELECT id, status FROM complaints WHERE id = %s AND assigned_technician_id = %s",
+            (complaint_id, current_user_id())
+        )
         complaint = cursor.fetchone()
         
         if not complaint:
@@ -9410,7 +9571,7 @@ def create_visitor_entry():
         data = request.get_json()
         
         # Validate required fields
-        required_fields = ['visitor_name', 'phone', 'student_id', 'purpose', 'security_guard_id']
+        required_fields = ['visitor_name', 'phone', 'student_id', 'purpose']
         for field in required_fields:
             if not data.get(field):
                 return jsonify({'success': False, 'message': f'Missing required field: {field}'}), 400
@@ -9448,7 +9609,7 @@ def create_visitor_entry():
             data.get('id_number', 'N/A'),
             data['student_id'],
             data['purpose'],
-            data['security_guard_id']
+            current_user_id()
         ))
         connection.commit()
         visitor_id = cursor.lastrowid
@@ -9461,7 +9622,7 @@ def create_visitor_entry():
             related_student_id=data['student_id'],
             severity='low',
             location=f"Room {student['room_number']}",
-            logged_by=data['security_guard_id'],
+            logged_by=current_user_id(),
             action_taken="Visitor entry recorded"
         )
         
@@ -9746,7 +9907,7 @@ def mark_outpass_exit(outpass_id):
     """Mark student as exited (OUT)"""
     try:
         data = request.get_json()
-        security_user_id = data.get('security_user_id')
+        security_user_id = current_user_id()
         notes = data.get('notes', '')
         
         connection = get_db_connection()
@@ -9832,7 +9993,7 @@ def mark_outpass_return(outpass_id):
     """Mark student as returned (IN)"""
     try:
         data = request.get_json()
-        security_user_id = data.get('security_user_id')
+        security_user_id = current_user_id()
         notes = data.get('notes', '')
         
         connection = get_db_connection()
@@ -10438,8 +10599,7 @@ def add_parcel():
             connection.close()
             return jsonify({'success': False, 'message': 'Student not found with this roll number'}), 404
         
-        # Get security user ID if provided
-        security_user_id = data.get('security_user_id')
+        security_user_id = current_user_id()
         
         # Prepare tracking number - use None if empty (NULL in database, won't violate UNIQUE constraint)
         tracking_number = data.get('tracking_number') if data.get('tracking_number') else None
@@ -10512,6 +10672,7 @@ def health():
 
 # Debug endpoint to check student room assignment
 @app.route('/api/debug/student/<int:student_id>', methods=['GET'])
+@require_role('admin')
 def debug_student_room(student_id):
     """Debug endpoint to check student room assignment"""
     try:
@@ -10706,6 +10867,7 @@ def get_mess_menu():
         return jsonify({'success': False, 'message': str(e)}), 500
 
 @app.route('/api/mess/menu', methods=['POST'])
+@require_role('admin', 'warden')
 def update_mess_menu():
     """Update mess menu for a specific day and meal"""
     try:

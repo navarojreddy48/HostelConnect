@@ -43,7 +43,7 @@ hostel/
 - Role-based login for student, warden, admin, technician, and security users
 - Protected route access based on role
 - Password change support from user-facing modules
-- Session-based client auth flow with role-aware dashboard redirection
+- Signed, expiring login tokens with role-aware dashboard redirection
 
 ### Student Module
 
@@ -110,7 +110,7 @@ hostel/
 1. User opens login page and selects role context (student/staff path via identifier).
 2. Credentials are submitted to backend login API.
 3. Backend validates user, role, and status.
-4. Frontend stores authenticated user context.
+4. Backend returns a signed, expiring login token, which the frontend sends with every request.
 5. User is redirected to role-specific dashboard.
 
 ### Student Workflow
@@ -222,7 +222,23 @@ python backend/create_admin.py
 
 The script asks for the password, so none is stored in the code.
 
-### 6) Start backend
+### 6) Set the login signing key
+
+The backend signs login tokens with `AUTH_SECRET_KEY` and refuses to start without it. Generate a value:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Set it as an environment variable in the terminal that starts the backend (`backend/.env` is not loaded automatically). In PowerShell:
+
+```powershell
+$env:AUTH_SECRET_KEY = "<generated value>"
+```
+
+To keep it on Windows across terminals, run `setx AUTH_SECRET_KEY "<generated value>"` and open a new terminal. Never commit the value.
+
+### 7) Start backend
 
 ```bash
 cd backend
@@ -231,7 +247,7 @@ python app.py
 
 Backend default URL: `http://localhost:5000`
 
-### 7) Start frontend
+### 8) Start frontend
 
 ```bash
 cd frontend
@@ -239,6 +255,27 @@ npm run dev
 ```
 
 Frontend default URL: `http://localhost:5173`
+
+## Login Security
+
+- `POST /api/login` returns a signed token that expires after `AUTH_TOKEN_TTL_MINUTES` (default 480). The frontend sends it as `Authorization: Bearer <token>`.
+- The backend takes the acting user only from that token. Role, active status and logout are checked in the database on every request.
+- `POST /api/logout` revokes the token on the server (`revoked_tokens` table). Changing or resetting a password, or deactivating a user, also ends that user's logins.
+- Every route needs a login unless it is listed in `PUBLIC_ROUTES` in `backend/app.py`. The public routes are:
+  - `GET /health`, `GET /api/test`
+  - `POST /api/login`, `POST /api/logout`
+  - `GET /api/settings/colleges`, `GET /api/settings/branches`, `GET /api/blocks` (registration form choices)
+  - `POST /api/upload/payment-proof`, `POST /api/student/register`, `GET /api/student/registration-status` (used before an account exists)
+
+### Backend tests
+
+```bash
+cd backend
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests
+```
+
+The tests use a mocked database and their own signing key.
 
 ## Important Scripts
 

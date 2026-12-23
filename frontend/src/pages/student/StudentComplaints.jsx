@@ -87,7 +87,6 @@ const StudentComplaints = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: currentUser.userId,
           issue_type: formData.category,
           category: formData.category,
           title: formData.title,

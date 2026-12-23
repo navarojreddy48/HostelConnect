@@ -112,7 +112,6 @@ const StudentLeave = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: currentUser.userId,
           leave_type: formData.leaveType,
           from_date: formData.fromDate,
           to_date: formData.toDate,

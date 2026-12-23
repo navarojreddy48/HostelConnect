@@ -2,6 +2,9 @@ import axios from 'axios';
 
 // Base API URL - change this if backend runs on different port
 const API_BASE_URL = 'http://localhost:5000/api';
+const API_ORIGINS = [API_BASE_URL, import.meta.env.VITE_API_URL]
+  .filter(Boolean)
+  .map((url) => new URL(url, window.location.origin).origin);
 
 // Create axios instance with default config
 const api = axios.create({
@@ -11,6 +14,31 @@ const api = axios.create({
   }
 });
 
+/**
+ * Store the login token issued by the backend
+ * @param {Object} loginData - {token, expiresAt} where expiresAt is in Unix seconds
+ */
+export const storeAuthToken = ({ token, expiresAt }) => {
+  localStorage.setItem('authToken', token);
+  localStorage.setItem('authTokenExpiresAt', String(expiresAt));
+};
+
+/**
+ * Get the login token
+ * @returns {string|null} Token, or null if missing or expired
+ */
+const getAuthToken = () => {
+  const expiresAt = Number(localStorage.getItem('authTokenExpiresAt'));
+  return expiresAt * 1000 > Date.now() ? localStorage.getItem('authToken') : null;
+};
+
+const clearSession = () => {
+  localStorage.removeItem('hostelUser');
+  localStorage.removeItem('isAuthenticated');
+  localStorage.removeItem('authToken');
+  localStorage.removeItem('authTokenExpiresAt');
+};
+
 const persistAuthUser = (loginData) => {
   const userData = {
     userId: loginData.userId,
@@ -19,30 +47,72 @@ const persistAuthUser = (loginData) => {
     staffId: loginData.staffId || null,
     rollNumber: loginData.rollNumber || null
   };
+  storeAuthToken(loginData);
   localStorage.setItem('hostelUser', JSON.stringify(userData));
   localStorage.setItem('isAuthenticated', 'true');
 };
 
-const readStoredUser = () => {
-  try {
-    const raw = localStorage.getItem('hostelUser');
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
+/**
+ * End the local session and return to the login page after the backend rejects
+ * the login. Pages used without a login are left alone, and so is a login newer
+ * than the rejected token (e.g. one replaced by a password change).
+ */
+const handleRejectedLogin = (rejectedToken) => {
+  if (rejectedToken !== getAuthToken()) return;
+  const hadSession = localStorage.getItem('isAuthenticated') === 'true';
+  clearSession();
+  if (hadSession) {
+    window.location.replace('/login?expired=1');
   }
 };
 
 api.interceptors.request.use((config) => {
-  const user = readStoredUser();
-  const actorId = user?.userId || user?.id;
-  if (actorId) {
-    config.headers['X-User-Id'] = String(actorId);
-  }
-  if (user?.role) {
-    config.headers['X-User-Role'] = String(user.role);
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.data?.error?.code === 'AUTH_REQUIRED') {
+      const sentHeader = error.config.headers.Authorization;
+      handleRejectedLogin(sentHeader ? sentHeader.replace('Bearer ', '') : null);
+    }
+    return Promise.reject(error);
+  }
+);
+
+/**
+ * Wrap window.fetch so every direct fetch() to the backend carries the login
+ * token and handles an expired login. Requests to other sites are untouched.
+ */
+export const installAuthenticatedFetch = () => {
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = async (input, init = {}) => {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.origin);
+    if (!API_ORIGINS.includes(url.origin)) {
+      return originalFetch(input, init);
+    }
+
+    const headers = new Headers(init.headers || (input instanceof Request ? input.headers : {}));
+    const token = getAuthToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+
+    const response = await originalFetch(input, { ...init, headers });
+    if (response.status === 401) {
+      const payload = await response.clone().json().catch(() => null);
+      if (payload?.error?.code === 'AUTH_REQUIRED') {
+        handleRejectedLogin(token);
+      }
+    }
+    return response;
+  };
+};
 
 // ===================================
 // Authentication Functions
@@ -128,8 +198,7 @@ export const logout = async () => {
   } finally {
     // CRITICAL: Always clear localStorage regardless of backend response
     // This ensures session is invalidated even if backend is down
-    localStorage.removeItem('hostelUser');
-    localStorage.removeItem('isAuthenticated');
+    clearSession();
     
     // Optional: Clear any other app-specific data
     // localStorage.removeItem('appSettings');
@@ -156,20 +225,15 @@ export const getCurrentUser = () => {
 };
 
 export const getAuthHeaders = (includeContentType = false) => {
-  const user = getCurrentUser();
+  const token = getAuthToken();
   const headers = {};
 
   if (includeContentType) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const actorId = user?.userId || user?.id;
-  if (actorId) {
-    headers['X-User-Id'] = String(actorId);
-  }
-
-  if (user?.role) {
-    headers['X-User-Role'] = String(user.role);
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
   return headers;
@@ -180,7 +244,11 @@ export const getAuthHeaders = (includeContentType = false) => {
  * @returns {boolean} True if authenticated
  */
 export const isAuthenticated = () => {
-  return localStorage.getItem('isAuthenticated') === 'true' && getCurrentUser() !== null;
+  return (
+    localStorage.getItem('isAuthenticated') === 'true' &&
+    getCurrentUser() !== null &&
+    getAuthToken() !== null
+  );
 };
 
 /**
@@ -190,6 +258,23 @@ export const isAuthenticated = () => {
 export const getUserRole = () => {
   const user = getCurrentUser();
   return user ? user.role : null;
+};
+
+/**
+ * Download a file that needs a login (a plain link cannot send the token)
+ * @param {string} url - Backend file URL
+ */
+export const downloadProtectedFile = async (url) => {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error('Unable to download file');
+  }
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = url.split('/').pop();
+  link.click();
+  URL.revokeObjectURL(objectUrl);
 };
 
 /**

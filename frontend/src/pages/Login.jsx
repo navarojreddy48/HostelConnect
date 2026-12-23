@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { login, isAuthenticated, getDashboardPath } from '../utils/auth';
 import Navbar from '../components/Navbar';
 import '../styles/login.css';
@@ -57,7 +57,10 @@ const Login = () => {
     password: ''
   });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [searchParams] = useSearchParams();
+  const [error, setError] = useState(
+    searchParams.has('expired') ? 'Your login has ended. Please log in again.' : ''
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [userType, setUserType] = useState('student'); // 'student' or 'staff'
 

@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { getAuthHeaders, getCurrentUser } from '../../utils/auth';
+import { getAuthHeaders } from '../../utils/auth';
 import '../../styles/security-dashboard.css';
 
 const SecurityVisitors = () => {
-  const currentUser = getCurrentUser();
   const [selectedVisitor, setSelectedVisitor] = useState(null);
   const [showDetails, setShowDetails] = useState(false);
   const [activeVisitors, setActiveVisitors] = useState([]);
@@ -206,8 +205,7 @@ const SecurityVisitors = () => {
           visitor_name: formData.visitorName,
           phone: formData.phone,
           student_id: formData.studentId,
-          purpose: formData.purpose,
-          security_guard_id: currentUser.userId
+          purpose: formData.purpose
         })
       });
       const data = await response.json();

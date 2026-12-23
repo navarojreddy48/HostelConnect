@@ -195,7 +195,6 @@ const StudentOutpass = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: currentUser.userId,
           reason: formData.reason,
           destination: formData.destination,
           departure_date: formData.departureDate,
