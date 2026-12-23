@@ -60,7 +60,6 @@ const Complaints = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          student_id: currentUser.userId,
           issue_type: newComplaintData.category,
           description: newComplaintData.description,
           location: newComplaintData.location,

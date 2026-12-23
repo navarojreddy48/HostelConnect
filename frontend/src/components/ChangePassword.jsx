@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import { storeAuthToken } from '../utils/auth';
 import '../styles/change-password.css';
 
-const ChangePassword = ({ userId, onClose }) => {
+const ChangePassword = ({ onClose }) => {
   const [formData, setFormData] = useState({
     currentPassword: '',
     newPassword: '',
@@ -55,7 +56,6 @@ const ChangePassword = ({ userId, onClose }) => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          user_id: userId,
           current_password: formData.currentPassword,
           new_password: formData.newPassword
         }),
@@ -64,6 +64,7 @@ const ChangePassword = ({ userId, onClose }) => {
       const data = await response.json();
 
       if (data.success) {
+        storeAuthToken(data.data);
         setSuccess('Password changed successfully!');
         setFormData({
           currentPassword: '',

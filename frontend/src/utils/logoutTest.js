@@ -5,7 +5,7 @@
  * across all dashboards and scenarios.
  */
 
-import { logout, isAuthenticated, getCurrentUser } from './auth';
+import { logout, isAuthenticated, getCurrentUser, storeAuthToken } from './auth';
 
 /**
  * Test Suite: Logout Functionality
@@ -72,6 +72,7 @@ export const runLogoutTests = () => {
     // Setup
     localStorage.setItem('hostelUser', JSON.stringify({ userId: 1, name: 'Test', role: 'student' }));
     localStorage.setItem('isAuthenticated', 'true');
+    storeAuthToken({ token: 'test-token', expiresAt: Date.now() / 1000 + 60 });
     
     // Verify authenticated before logout
     const beforeLogout = isAuthenticated();

@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { getAuthHeaders, getCurrentUser } from '../../utils/auth';
+import { getAuthHeaders } from '../../utils/auth';
 import '../../styles/warden-dashboard.css';
 import '../../styles/warden-outpass.css';
 
@@ -29,7 +29,6 @@ const WardenOutpass = () => {
   const [actionErrors, setActionErrors] = useState({});
   const [showParentDetails, setShowParentDetails] = useState({});
   const [holidayModal, setHolidayModal] = useState({ open: false, message: '', success: true });
-  const currentUser = getCurrentUser();
 
   const showHolidayModal = (message, success) => setHolidayModal({ open: true, message, success });
   const closeHolidayModal = () => setHolidayModal({ open: false, message: '', success: true });
@@ -61,8 +60,7 @@ const WardenOutpass = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          holidayMode: newMode,
-          updated_by: currentUser?.userId 
+          holidayMode: newMode
         }),
       });
       const data = await res.json();
@@ -141,7 +139,7 @@ const WardenOutpass = () => {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: getAuthHeaders(true),
-        body: JSON.stringify({ approved_by: currentUser?.userId || null, rejection_reason })
+        body: JSON.stringify({ rejection_reason })
       });
 
       let data = null;

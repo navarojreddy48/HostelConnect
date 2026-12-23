@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { getCurrentUser } from '../../utils/auth';
 import '../../styles/security-dashboard.css';
 
 const SecurityOutpass = () => {
@@ -14,7 +13,6 @@ const SecurityOutpass = () => {
   const [actionConfirm, setActionConfirm] = useState({ open: false, type: null, id: null });
   const [actionResult, setActionResult] = useState({ open: false, title: '', message: '', success: true });
   const [refreshing, setRefreshing] = useState(false);
-  const currentUser = getCurrentUser();
 
   const [outpasses, setOutpasses] = useState([]);
 
@@ -81,14 +79,12 @@ const SecurityOutpass = () => {
   const handleMarkOut = async (id) => {
     if (actionLoading[id]) return;
     setActionLoading((prev) => ({ ...prev, [id]: true }));
-    const securityUserId = currentUser?.userId || currentUser?.id || null;
     
     try {
       const response = await fetch(`http://localhost:5000/api/security/outpass/${id}/mark-exit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          security_user_id: securityUserId,
           notes: notes || 'Student exited'
         })
       });
@@ -127,14 +123,12 @@ const SecurityOutpass = () => {
   const handleMarkIn = async (id) => {
     if (actionLoading[id]) return;
     setActionLoading((prev) => ({ ...prev, [id]: true }));
-    const securityUserId = currentUser?.userId || currentUser?.id || null;
     
     try {
       const response = await fetch(`http://localhost:5000/api/security/outpass/${id}/mark-return`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
-          security_user_id: securityUserId,
           notes: notes || 'Student returned'
         })
       });

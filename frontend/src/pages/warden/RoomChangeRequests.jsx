@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getAuthHeaders, getCurrentUser } from '../../utils/auth';
+import { getAuthHeaders } from '../../utils/auth';
 import '../../styles/warden-room-change-requests.css';
 
 const RoomChangeRequests = () => {
@@ -72,16 +72,10 @@ const RoomChangeRequests = () => {
     if (actionLoading[id]) return;
     setActionLoading((prev) => ({ ...prev, [id]: true }));
     try {
-      const user = getCurrentUser();
-      if (!user || !user.userId) {
-        showFeedbackModal('Authentication Required', 'User not logged in. Please login again.');
-        return;
-      }
-      
       const response = await fetch(`http://localhost:5000/api/warden/room-change-request/${id}/approve`, {
         method: 'POST',
         headers: getAuthHeaders(true),
-        body: JSON.stringify({ approved_by: user.userId })
+        body: JSON.stringify({})
       });
       const data = await response.json();
       if (data.success) {
@@ -103,17 +97,10 @@ const RoomChangeRequests = () => {
     if (actionLoading[id]) return;
     setActionLoading((prev) => ({ ...prev, [id]: true }));
     try {
-      const user = getCurrentUser();
-      if (!user || !user.userId) {
-        showFeedbackModal('Authentication Required', 'User not logged in. Please login again.');
-        return;
-      }
-      
       const response = await fetch(`http://localhost:5000/api/warden/room-change-request/${id}/reject`, {
         method: 'POST',
         headers: getAuthHeaders(true),
         body: JSON.stringify({ 
-          approved_by: user.userId,
           rejection_reason: reason || 'Room not available'
         })
       });

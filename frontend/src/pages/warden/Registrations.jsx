@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import ContextActionModal from '../../components/ContextActionModal';
+import { downloadProtectedFile } from '../../utils/auth';
 import '../../styles/admin-registrations.css';
 
 const Registrations = () => {
@@ -153,6 +154,18 @@ const Registrations = () => {
       return paymentProofUrl;
     }
     return `http://localhost:5000${paymentProofUrl}`;
+  };
+
+  const handleReceiptClick = async (e, paymentProofUrl) => {
+    // Receipts stored by the backend need the login token, which a plain link cannot send.
+    if (!paymentProofUrl.startsWith('/')) return;
+    e.preventDefault();
+    try {
+      await downloadProtectedFile(getPaymentProofUrl(paymentProofUrl));
+    } catch (error) {
+      console.error('Error downloading receipt:', error);
+      openFeedbackModal('Download Failed', 'Unable to download the receipt.', 'danger');
+    }
   };
 
   return (
@@ -434,6 +447,7 @@ const Registrations = () => {
                       <a
                         className="receipt-download-link"
                         href={getPaymentProofUrl(selectedRegistration.payment_proof_url)}
+                        onClick={(e) => handleReceiptClick(e, selectedRegistration.payment_proof_url)}
                         target="_blank"
                         rel="noreferrer"
                         download

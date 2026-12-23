@@ -185,7 +185,6 @@ const Room = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: currentUser.userId,
           preferredRoom: formData.preferredRoom,
           preferredBlock: formData.preferredBlock,
           detailedReason: formData.detailedReason

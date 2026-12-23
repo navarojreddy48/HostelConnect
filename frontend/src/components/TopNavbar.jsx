@@ -128,7 +128,6 @@ const TopNavbar = ({ role }) => {
 
       {showChangePassword && (
         <ChangePassword
-          userId={user?.userId}
           onClose={() => setShowChangePassword(false)}
         />
       )}

@@ -41,7 +41,7 @@ const WardenStudents = () => {
     setLoading(true);
     try {
       const headers = getAuthHeaders();
-      if (!headers['X-User-Id']) {
+      if (!headers.Authorization) {
         setLoading(false);
         return;
       }
@@ -63,7 +63,7 @@ const WardenStudents = () => {
   const fetchHostelBlocks = async () => {
     try {
       const headers = getAuthHeaders();
-      if (!headers['X-User-Id']) {
+      if (!headers.Authorization) {
         return;
       }
 
@@ -87,7 +87,7 @@ const WardenStudents = () => {
     setRoomLoading(true);
     try {
       const headers = getAuthHeaders();
-      if (!headers['X-User-Id']) {
+      if (!headers.Authorization) {
         setRoomLoading(false);
         return;
       }
