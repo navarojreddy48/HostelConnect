@@ -8057,6 +8057,7 @@ def change_user_password(user_id):
                 u.id,
                 u.name,
                 u.email,
+                u.role,
                 u.staff_id,
                 COALESCE(NULLIF(u.roll_number, ''), s.roll_number) AS roll_number
             FROM users u

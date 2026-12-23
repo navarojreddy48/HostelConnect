@@ -342,3 +342,29 @@ def test_cors_preflight_needs_no_login(client):
     })
     assert response.status_code == 200
     assert "authorization" in response.headers["Access-Control-Allow-Headers"].lower()
+
+
+# --- password resets ---
+
+
+@pytest.mark.parametrize("actor_id,target_id,url", [
+    (1, 5, "/api/admin/user/5/password"),
+    (1, 2, "/api/admin/user/2/password"),
+    (1, 1, "/api/admin/user/1/password"),
+    (2, 5, "/api/warden/user/5/password"),
+    (2, 4, "/api/warden/technicians/40/password"),
+])
+def test_password_reset_works_and_ends_old_logins(client, db, actor_id, target_id, url):
+    db.users[2]["staff_id"] = "WRD001"
+    db.users[4]["staff_id"] = "TEC001"
+    db.results.append(("SELECT user_id FROM technicians", {"user_id": 4}))
+    old_login = auth(target_id)
+
+    response = client.put(url, headers=auth(actor_id), json={"password": "another-test-only"})
+
+    assert response.status_code == 200, response.get_json()
+    assert_login_required(client.get("/api/mess/menu", headers=old_login))
+    login = client.post(
+        "/api/login", json={"email": f"user{target_id}@example.com", "password": "another-test-only"}
+    )
+    assert login.status_code == 200

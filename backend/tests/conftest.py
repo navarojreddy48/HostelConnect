@@ -76,6 +76,11 @@ class FakeCursor:
             self.row = self.db.users.get(params[0])
         elif sql.startswith("SELECT role FROM users"):
             self.row = self.db.users.get(params[0])
+        elif sql.startswith("SELECT u.id,") and sql.endswith("WHERE u.id = %s"):
+            # Return only the selected columns, as MySQL does.
+            user = self.db.users.get(params[0])
+            columns = [c for c in ("id", "name", "email", "role", "staff_id") if f"u.{c}," in sql]
+            self.row = user and {**{c: user[c] for c in columns}, "roll_number": user["roll_number"]}
         elif sql.startswith("UPDATE users SET password"):
             self.db.users[params[1]]["password"] = params[0]
         else:
