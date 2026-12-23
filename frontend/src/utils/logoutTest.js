@@ -197,7 +197,7 @@ export const manualLogoutTestScenarios = [
   {
     scenario: 'Logout from Student Dashboard',
     steps: [
-      '1. Login as student (student@hostel.edu / student123)',
+      '1. Login as student (use your own student test account)',
       '2. Navigate to /student/dashboard',
       '3. Click "Sign Out" button in sidebar',
       '4. Should redirect to /login',
@@ -209,7 +209,7 @@ export const manualLogoutTestScenarios = [
   {
     scenario: 'Logout from Warden Dashboard',
     steps: [
-      '1. Login as warden (warden@hostel.edu / warden123)',
+      '1. Login as warden (use your own warden test account)',
       '2. Navigate to /warden/dashboard',
       '3. Click "Sign Out" button in sidebar',
       '4. Should redirect to /login',
@@ -221,7 +221,7 @@ export const manualLogoutTestScenarios = [
   {
     scenario: 'Logout from Admin Dashboard',
     steps: [
-      '1. Login as admin (admin@hostel.edu / admin123)',
+      '1. Login as admin (use your own admin test account)',
       '2. Navigate to /admin/dashboard',
       '3. Click "Sign Out" button in sidebar',
       '4. Should redirect to /login',
@@ -233,7 +233,7 @@ export const manualLogoutTestScenarios = [
   {
     scenario: 'Logout from Technician Dashboard',
     steps: [
-      '1. Login as technician (tech@hostel.edu / tech123)',
+      '1. Login as technician (use your own technician test account)',
       '2. Navigate to /technician/dashboard',
       '3. Click "Sign Out" button in sidebar',
       '4. Should redirect to /login',
@@ -245,7 +245,7 @@ export const manualLogoutTestScenarios = [
   {
     scenario: 'Logout from Security Dashboard',
     steps: [
-      '1. Login as security (security@hostel.edu / security123)',
+      '1. Login as security (use your own security test account)',
       '2. Navigate to /security/dashboard',
       '3. Click "Sign Out" button in sidebar',
       '4. Should redirect to /login',

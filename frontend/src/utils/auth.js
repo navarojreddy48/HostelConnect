@@ -11,15 +11,6 @@ const api = axios.create({
   }
 });
 
-const OFFLINE_DEMO_USERS = [
-  { identifier: '23R21A6675', password: 'REMOVED', userId: 101, name: 'Demo Student', role: 'student', rollNumber: '23R21A6675' },
-  { identifier: 'student@hostel.edu', password: 'student123', userId: 102, name: 'Demo Student', role: 'student', rollNumber: '23R21A6675' },
-  { identifier: 'warden@hostel.edu', password: 'warden123', userId: 103, name: 'Demo Warden', role: 'warden', staffId: 'WRD001' },
-  { identifier: 'admin@hostel.edu', password: 'admin123', userId: 104, name: 'Demo Admin', role: 'admin', staffId: 'ADM001' },
-  { identifier: 'technician@hostel.edu', password: 'tech123', userId: 105, name: 'Demo Technician', role: 'technician', staffId: 'TECH001' },
-  { identifier: 'security@hostel.edu', password: 'security123', userId: 106, name: 'Demo Security', role: 'security', staffId: 'SEC001' }
-];
-
 const persistAuthUser = (loginData) => {
   const userData = {
     userId: loginData.userId,
@@ -30,14 +21,6 @@ const persistAuthUser = (loginData) => {
   };
   localStorage.setItem('hostelUser', JSON.stringify(userData));
   localStorage.setItem('isAuthenticated', 'true');
-};
-
-const getOfflineDemoUser = (email, password) => {
-  const normalizedEmail = String(email || '').trim().toLowerCase();
-  return OFFLINE_DEMO_USERS.find((candidate) => {
-    const candidateIdentifier = candidate.identifier.toLowerCase();
-    return candidateIdentifier === normalizedEmail && candidate.password === password;
-  });
 };
 
 const readStoredUser = () => {
@@ -102,19 +85,9 @@ export const login = async (email, password, userType = 'student') => {
       };
     } else if (error.request) {
       // No response from server
-      const demoUser = getOfflineDemoUser(email, password);
-      if (demoUser) {
-        persistAuthUser(demoUser);
-        return {
-          success: true,
-          ...demoUser,
-          message: 'Logged in with offline demo mode (backend unavailable).'
-        };
-      }
-
       return {
         success: false,
-        message: 'Cannot connect to server. Start backend on http://localhost:5000 or use demo credentials.'
+        message: 'Cannot connect to server. Start backend on http://localhost:5000 and try again.'
       };
     } else {
       // Other errors
@@ -231,25 +204,6 @@ export const testConnection = async () => {
     return {
       success: false,
       message: 'Backend connection failed'
-    };
-  }
-};
-
-/**
- * Create demo users (Development only)
- * @returns {Promise} Response with created users
- */
-export const createDemoUsers = async () => {
-  try {
-    const response = await api.post('/create-demo-users');
-    return response.data;
-  } catch (error) {
-    if (error.response) {
-      return error.response.data;
-    }
-    return {
-      success: false,
-      message: 'Failed to create demo users'
     };
   }
 };

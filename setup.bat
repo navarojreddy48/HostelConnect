@@ -11,7 +11,7 @@ echo Please select an option:
 echo.
 echo 1. Install Backend Dependencies
 echo 2. Setup MySQL Database (Manual Instructions)
-echo 3. Create Demo Users
+echo 3. Create Admin Account
 echo 4. Start Backend Server
 echo 5. Start Frontend (React)
 echo 6. Exit
@@ -20,7 +20,7 @@ set /p choice="Enter your choice (1-6): "
 
 if "%choice%"=="1" goto install_backend
 if "%choice%"=="2" goto setup_db
-if "%choice%"=="3" goto create_users
+if "%choice%"=="3" goto create_admin
 if "%choice%"=="4" goto start_backend
 if "%choice%"=="5" goto start_frontend
 if "%choice%"=="6" goto end
@@ -56,20 +56,16 @@ echo.
 pause
 goto menu
 
-:create_users
+:create_admin
 echo.
-echo Creating demo users...
+echo Creating an admin account...
 echo.
 echo Make sure:
 echo  - MySQL is running
-echo  - Database 'hostelconnect' exists
-echo  - Backend server is running (Option 4)
+echo  - The database has been set up (Option 2)
 echo.
-echo If backend is running, visit:
-echo http://localhost:5000/api/create-demo-users
-echo.
-echo Or use PowerShell:
-powershell -Command "Invoke-WebRequest -Uri 'http://localhost:5000/api/create-demo-users' -Method POST | Select-Object -Expand Content"
+cd /d "%ROOT%backend"
+python create_admin.py
 echo.
 pause
 goto menu

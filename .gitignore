@@ -42,3 +42,6 @@ exported_data.sql
 # Local uploaded artifacts may contain personal documents/images
 uploaded_files/*
 !uploaded_files/.gitkeep
+
+# Local database backups (contain password hashes and personal data)
+hostelconnect_backup_*.sql

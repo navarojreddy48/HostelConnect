@@ -60,6 +60,8 @@ const AdminWardens = () => {
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showPasswordConfirm, setShowPasswordConfirm] = useState(false);
   const [selectedWarden, setSelectedWarden] = useState(null);
+  // Login details of a warden that was just added, shown once
+  const [newCredentials, setNewCredentials] = useState(null);
   // In-modal message state
   const [modalMessage, setModalMessage] = useState(null);
   const [modalMessageType, setModalMessageType] = useState('success');
@@ -240,7 +242,6 @@ const AdminWardens = () => {
         const payload = {
           name: formData.name,
           email: formData.email,
-          password: 'warden123', // Default password
           role: 'warden',
           phone: formData.phone || null,
         };
@@ -254,6 +255,13 @@ const AdminWardens = () => {
         const data = await res.json();
         if (data.success) {
           showMessage(`Added ${formData.name} successfully!`, 'success');
+          if (data.temporary_password) {
+            setNewCredentials({
+              name: formData.name,
+              email: formData.email,
+              password: data.temporary_password,
+            });
+          }
           await fetchWardens(); // Refresh list
           setShowAddModal(false);
           resetForm();
@@ -737,6 +745,44 @@ const AdminWardens = () => {
                 disabled={submitting}
               >
                 {submitting ? 'Deleting...' : 'Delete Warden'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Warden Password Modal: closes only on Done, since the password cannot be shown again */}
+      {newCredentials && (
+        <div className="modal-overlay">
+          <div className="modal-content modal-sm">
+            <div className="modal-header">
+              <h2>Warden Added</h2>
+            </div>
+
+            <div className="modal-body">
+              <p className="modal-info">
+                Give these login details to <strong>{newCredentials.name}</strong> and ask them to
+                change the password after logging in. The password will not be shown again.
+              </p>
+              <div className="form-group">
+                <label htmlFor="new-warden-email">Email</label>
+                <input id="new-warden-email" className="form-input" value={newCredentials.email} readOnly />
+              </div>
+              <div className="form-group">
+                <label htmlFor="new-warden-password">Temporary Password</label>
+                <input
+                  id="new-warden-password"
+                  className="form-input"
+                  value={newCredentials.password}
+                  onFocus={(e) => e.target.select()}
+                  readOnly
+                />
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button className="btn-primary" onClick={() => setNewCredentials(null)}>
+                Done
               </button>
             </div>
           </div>

@@ -214,7 +214,15 @@ If your MySQL database name differs, update database settings in backend scripts
 python backend/seed_optional_data.py
 ```
 
-### 5) Start backend
+### 5) Create the first admin account
+
+```bash
+python backend/create_admin.py
+```
+
+The script asks for the password, so none is stored in the code.
+
+### 6) Start backend
 
 ```bash
 cd backend
@@ -223,7 +231,7 @@ python app.py
 
 Backend default URL: `http://localhost:5000`
 
-### 6) Start frontend
+### 7) Start frontend
 
 ```bash
 cd frontend

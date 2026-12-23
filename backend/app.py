@@ -184,6 +184,11 @@ def generate_otp_code():
     return str(secrets.randbelow(900000) + 100000)
 
 
+def generate_temporary_password():
+    """Generate a random password for a newly created account."""
+    return secrets.token_urlsafe(12)
+
+
 def hash_otp_code(otp_code):
     """Return SHA-256 hash for OTP storage and comparison."""
     return hashlib.sha256(str(otp_code).encode('utf-8')).hexdigest()
@@ -3131,119 +3136,6 @@ def change_password():
             'success': False,
             'message': 'An error occurred while changing password'
         }), 500
-
-# Create demo users endpoint (for testing only)
-@app.route('/api/create-demo-users', methods=['POST'])
-def create_demo_users():
-    """
-    Create demo users for each role (Development/Testing only)
-    Remove this endpoint in production!
-    """
-    try:
-        connection = get_db_connection()
-        if not connection:
-            return jsonify({
-                'success': False,
-                'message': 'Database connection failed'
-            }), 500
-
-        cursor = connection.cursor(dictionary=True)
-
-        # Demo users with hashed passwords
-        demo_users = [
-            ('Rajesh Kumar', 'student@hostel.edu', 'CS2021049', generate_password_hash('student123'), 'student'),
-            ('Mr. Sharma', 'warden@hostel.edu', None, generate_password_hash('warden123'), 'warden'),
-            ('Admin User', 'admin@hostel.edu', None, generate_password_hash('admin123'), 'admin'),
-            ('Ramesh Tech', 'technician@hostel.edu', None, generate_password_hash('tech123'), 'technician'),
-            ('Suresh Guard', 'security@hostel.edu', None, generate_password_hash('security123'), 'security')
-        ]
-
-        insert_query = """
-                        INSERT INTO users (name, email, roll_number, password, role, status)
-                        VALUES (%s, %s, %s, %s, %s, 'active')
-                        ON DUPLICATE KEY UPDATE
-                            name=VALUES(name),
-                            role=VALUES(role),
-                            roll_number=VALUES(roll_number)
-        """
-
-        for user in demo_users:
-            cursor.execute(insert_query, user)
-
-        connection.commit()
-        cursor.close()
-        connection.close()
-
-        return jsonify({
-            'success': True,
-            'message': 'Demo users created successfully',
-            'users': [
-                {'email': 'student@hostel.edu', 'password': 'student123', 'role': 'student'},
-                {'email': 'warden@hostel.edu', 'password': 'warden123', 'role': 'warden'},
-                {'email': 'admin@hostel.edu', 'password': 'admin123', 'role': 'admin'},
-                {'email': 'technician@hostel.edu', 'password': 'tech123', 'role': 'technician'},
-                {'email': 'security@hostel.edu', 'password': 'security123', 'role': 'security'}
-            ]
-        }), 200
-
-    except Exception as e:
-        print(f"Error creating demo users: {str(e)}")
-        return jsonify({
-            'success': False,
-            'message': f'Error: {str(e)}'
-        }), 500
-
-# Create demo student data (for testing only)
-@app.route('/api/create-demo-student', methods=['POST'])
-def create_demo_student():
-    """Create demo student record linked to the student user"""
-    try:
-        connection = get_db_connection()
-        if not connection:
-            return jsonify({'success': False, 'message': 'Database connection failed'}), 500
-
-        cursor = connection.cursor(dictionary=True)
-        
-        # Get student user_id
-        cursor.execute("SELECT id FROM users WHERE email = 'student@hostel.edu'")
-        user = cursor.fetchone()
-        
-        if not user:
-            return jsonify({'success': False, 'message': 'Student user not found'}), 404
-        
-        user_id = user['id']
-        
-        # Insert student record
-        insert_query = """
-            INSERT INTO students 
-            (user_id, roll_number, branch, year, room_id, fee_status, registration_status, 
-             phone, parent_phone, parent_name, blood_group)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                roll_number=VALUES(roll_number), branch=VALUES(branch), year=VALUES(year)
-        """
-        
-        cursor.execute(insert_query, (
-            user_id, 'CS2021049', 'Computer Science', 3, 1,  # room_id = 1 (Block A, Room 101)
-            'paid', 'approved', '9876543210', '9876543211', 
-            'Mr. Kumar (Father)', 'O+'
-        ))
-        
-        connection.commit()
-        student_id = cursor.lastrowid
-        
-        cursor.close()
-        connection.close()
-        
-        return jsonify({
-            'success': True,
-            'message': 'Demo student created successfully',
-            'student_id': student_id,
-            'user_id': user_id
-        }), 200
-        
-    except Exception as e:
-        return jsonify({'success': False, 'message': str(e)}), 500
 
 # Logout endpoint (optional - mainly for clearing server-side sessions if needed)
 @app.route('/api/logout', methods=['POST'])
@@ -7794,7 +7686,11 @@ def create_user():
         data = request.get_json()
         name = data.get('name')
         email = data.get('email')
-        password = data.get('password', 'default123')  # Default password
+        temporary_password = None
+        password = data.get('password')
+        if not password:
+            temporary_password = generate_temporary_password()
+            password = temporary_password
         role = data.get('role')
         phone = data.get('phone')
         specialization = data.get('specialization') or data.get('category')
@@ -7910,11 +7806,18 @@ def create_user():
         cursor.close()
         connection.close()
         
-        return jsonify({
-            'success': True, 
+        response_data = {
+            'success': True,
             'id': user_id,
             'message': f'{role.capitalize()} created successfully'
-        }), 201
+        }
+        if temporary_password:
+            # Returned once so the admin can pass it on; only the hash is stored.
+            response_data['temporary_password'] = temporary_password
+
+        response = jsonify(response_data)
+        response.headers['Cache-Control'] = 'no-store'
+        return response, 201
         
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 500
